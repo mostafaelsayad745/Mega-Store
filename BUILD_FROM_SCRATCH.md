@@ -159,3 +159,226 @@ dotnet restore MegaStore.sln && dotnet build MegaStore.sln -c Release && dotnet 
 ```
 
 (This repository currently has no dedicated test project, but the command is still safe.)
+
+---
+
+## 12) Class-by-class development reference (what each class does)
+
+Use this as your “don’t forget” map when developing.
+
+### `MegaStore.Web`
+
+#### Startup + shared UI
+- `Program.cs`
+  - Registers MVC, Razor Pages, EF Core SQL Server, Identity, UnitOfWork, DbInitializer, Session, and Stripe config.
+  - Sets Stripe API key, runs startup seeding (`SeedData()`), and defines routes for `Admin` and `Customer` areas.
+  - This is the composition root: when adding new services/repositories/middleware, wire them here.
+
+- `Controllers/HomeController.cs` (root controller)
+  - Default template controller for landing/privacy/error pages.
+  - Mostly framework boilerplate; useful for global/static pages.
+
+- `ViewComponents/ShoppingCartViewComponent.cs`
+  - Computes and displays cart item count in layout.
+  - Reads from session first; if absent, queries DB and stores count in session.
+  - Keeps cart badge accurate across page navigation.
+
+#### Admin controllers
+- `Areas/Admin/Controllers/CategoryController.cs`
+  - CRUD for categories.
+  - Uses `IUnitOfWork.Categories` for list/create/edit/delete.
+  - Uses TempData messages after write operations.
+
+- `Areas/Admin/Controllers/ProductController.cs`
+  - CRUD for products with category selection.
+  - Handles image upload to `wwwroot/Images/Products`.
+  - Deletes previous image on update and image file on delete.
+  - Serves JSON data (`GetData`) for client-side data tables.
+
+- `Areas/Admin/Controllers/OrderController.cs` (Admin only)
+  - Manages order lifecycle and details.
+  - Supports order detail updates, processing, shipping, and cancellation/refund.
+  - Uses Stripe refund API when payment was approved.
+  - Uses `OrderVM` as a bound model for detail/update actions.
+
+- `Areas/Admin/Controllers/UsersController.cs` (Admin only)
+  - Lists users (excluding current admin).
+  - Toggles lock/unlock by changing `LockoutEnd`.
+  - Uses direct `MegaStoreDbContext` access.
+
+- `Areas/Admin/Controllers/DashboardController.cs` (Admin only)
+  - Collects aggregate counts (orders, approved orders, users, products).
+  - Supplies counts through `ViewBag` for dashboard cards/charts.
+
+#### Customer controllers
+- `Areas/Customer/Controllers/HomeController.cs`
+  - Product catalog listing with pagination (`X.PagedList`).
+  - Product details page and add-to-cart logic.
+  - Creates or increments `ShoppingCart` rows and refreshes cart session count.
+
+- `Areas/Customer/Controllers/CartController.cs` (Authorized user)
+  - Full cart workflow: view, plus/minus quantity, remove item.
+  - Checkout summary pre-fills shipping/contact data from `ApplicationUser`.
+  - Creates `OrderHeader` + `OrderDetail`, starts Stripe Checkout session.
+  - On confirmation, validates paid status, updates order/payment states, and clears cart.
+
+#### Identity scaffold classes
+- `Areas/Identity/Pages/Account/*.cshtml.cs`
+  - Authentication/account lifecycle pages (login, register, logout, reset password, confirm email, external login, 2FA recovery).
+  - These are scaffolded ASP.NET Core Identity page models and are safe extension points for auth customization.
+
+- `Areas/Identity/Pages/Account/Manage/*.cshtml.cs`
+  - Authenticated profile management pages (email, password, 2FA, personal data, external logins, recovery codes).
+  - Central for “My Account” features.
+
+- `Areas/Identity/Pages/Account/Manage/ManageNavPages.cs`
+  - Static helper for active nav tab selection in account management UI.
+
+---
+
+### `MegaStore.DataAccess`
+
+- `Data/MegaStoreDbContext.cs`
+  - EF Core DbContext + Identity store (`IdentityDbContext<IdentityUser>`).
+  - Defines DbSets for categories, products, users, carts, order headers/details.
+  - Core DB model gateway.
+
+- `DbInitializer/IDbInitializer.cs`
+  - Contract for startup initialization (`Initialize()`).
+
+- `DbInitializer/DbInitializer.cs`
+  - Applies pending migrations.
+  - Creates roles (`Admin`, `Editor`, `Customer`) if missing.
+  - Seeds default admin user and assigns admin role.
+
+#### Repository implementations
+- `Implementations/GenericRepository<T>.cs`
+  - Shared generic data access (`GetAll`, `GetFirstOrDefault`, `Add`, `Remove`, `RemoveRange`).
+  - Supports optional predicate filtering and comma-separated includes.
+
+- `Implementations/CategoryRepository.cs`
+  - Category-specific update behavior.
+
+- `Implementations/ProductRepository.cs`
+  - Product-specific update behavior (name/description/price/image/category).
+
+- `Implementations/ShoppingCartRepository.cs`
+  - Cart quantity mutators: `IncreaseCount` / `DecreaseCount`.
+
+- `Implementations/OrderHeaderRepository.cs`
+  - Order header update.
+  - Order/payment status transitions via `UpdateOrderStatus`.
+
+- `Implementations/OrderDetailRepository.cs`
+  - Order detail update behavior.
+
+- `Implementations/ApplicationUserRepository.cs`
+  - User repository entry point (currently no extra methods beyond generic operations).
+
+- `Implementations/UnitOfWork.cs`
+  - Aggregates all repositories in one dependency.
+  - Coordinates transaction boundary with `Complete()` (`SaveChangesAsync`).
+  - Used by controllers to keep data operations consistent.
+
+#### Migrations
+- `Migrations/*.cs` and `*Designer.cs`
+  - EF Core schema history.
+  - Rebuild DB schema from migration chain.
+  - Normally auto-generated; avoid manual edits unless you know exactly why.
+
+---
+
+### `MegaStore.Entities`
+
+#### Domain models
+- `Models/Category.cs`
+  - Product category entity (`Id`, `Name`, `Description`, `CreatedTime`).
+
+- `Models/Product.cs`
+  - Product entity (`Name`, `Description`, `Img`, `Price`, `CategoryId`, nav `Category`).
+
+- `Models/ApplicationUser.cs`
+  - Extends `IdentityUser` with domain fields (`Name`, `City`, `Address`).
+
+- `Models/ShoppingCart.cs`
+  - User-cart line item (`ProductId`, `ApplicationUserId`, `Count`, nav props).
+
+- `Models/OrderHeader.cs`
+  - Order-level aggregate: ownership, status/payment state, Stripe IDs, shipping + contact data, totals/dates.
+
+- `Models/OrderDetail.cs`
+  - Order line entity connecting order to product with count and captured price.
+
+- `Models/ErrorViewModel.cs`
+  - Basic error page model (`RequestId`, `ShowRequestId`).
+
+#### View models
+- `ViewModels/ProductVM.cs`
+  - Bundles `Product` + category select list for create/edit forms.
+
+- `ViewModels/ShoppingCartVM.cs`
+  - Bundles cart list + computed total + checkout `OrderHeader`.
+
+- `ViewModels/OrderVM.cs`
+  - Bundles `OrderHeader` + associated `OrderDetail` lines for admin order screen.
+
+#### Repository contracts
+- `Repositories/IGenericRepository<T>.cs`
+  - Base read/write contract for all repositories.
+
+- `Repositories/ICategoryRepository.cs`
+  - Category contract + `Update`.
+
+- `Repositories/IProductRepository.cs`
+  - Product contract + `Update`.
+
+- `Repositories/IShoppingCartRepository.cs`
+  - Cart contract + quantity increment/decrement operations.
+
+- `Repositories/IOrderHeaderRepository.cs`
+  - Order-header contract + status/payment transition method.
+
+- `Repositories/IOrderDetailRepository.cs`
+  - Order-detail contract + `Update`.
+
+- `Repositories/IApplicationUserRepository.cs`
+  - User contract (currently generic behavior only).
+
+- `Repositories/IUnitOfWork.cs`
+  - Aggregates repository properties + `Complete()` + `Dispose()`.
+
+---
+
+### `MegaStore.Utilities`
+
+- `SD.cs`
+  - Central constants (roles, order/payment statuses, session key).
+  - Used across controllers/repositories to avoid string duplication.
+
+- `StripeData.cs`
+  - Config binding object for Stripe keys from `appsettings`.
+
+- `EmailSender.cs`
+  - `IEmailSender` implementation placeholder (currently no-op).
+  - Replace with real provider (SendGrid/SMTP/etc.) when enabling real emails.
+
+---
+
+## 13) Development workflow by class type
+
+- **When adding a new business feature**:
+  1. Add/extend model in `MegaStore.Entities/Models`.
+  2. Add repository contract in `MegaStore.Entities/Repositories`.
+  3. Implement repository in `MegaStore.DataAccess/Implementations`.
+  4. Expose it through `UnitOfWork` + `IUnitOfWork`.
+  5. Register/use in controllers and add views.
+  6. Add migration and run app to apply schema.
+
+- **When adding UI form pages**:
+  - Prefer a dedicated ViewModel in `MegaStore.Entities/ViewModels` if multiple objects are needed.
+
+- **When adding statuses/constants**:
+  - Add in `MegaStore.Utilities/SD.cs` and reuse everywhere.
+
+- **When adding startup/service integration**:
+  - Configure in `Program.cs` and keep controllers thin via DI.
